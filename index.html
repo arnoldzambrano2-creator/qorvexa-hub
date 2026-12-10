@@ -268,7 +268,7 @@ function tarjetaPC(d) {
       d.estado === "pendiente" && d.gracia_hasta ? el("div", { text: `Sigue trabajando hasta ${fecha(d.gracia_hasta)} mientras la autorizas` }) : null,
       d.nota ? el("div", {}, el("b", { text: "Mensaje en la PC: " }), document.createTextNode(d.nota)) : null,
       d.estado === "inoperativa" ? el("div", {}, el("b", { text: "Baja: " }), document.createTextNode(d.borrado_en
-        ? `Qorvexa se borró de esta PC el ${fecha(d.borrado_en)}. No puede reinstalarse.`
+        ? `Qorvexa se borró de esta PC el ${fecha(d.borrado_en)} · No puede reinstalarse.`
         : "Esperando que la PC se conecte para borrarse (ya no puede abrir Qorvexa).")) : null));
   const acc = el("div", { class: "acciones" });
   const id = d.id;
