@@ -45,6 +45,8 @@
   .chip { font-size:12px; padding:3px 9px; border-radius:999px; font-weight:600; }
   .c-autorizada { background:var(--okf); color:var(--ok); } .c-pendiente { background:var(--avisof); color:var(--aviso); }
   .c-suspendida { background:var(--infof); color:var(--info); } .c-rechazada, .c-bloqueada { background:var(--errorf); color:var(--error); }
+  .codigo { margin-top:12px; padding:14px; border:2px dashed var(--borde, #CBD5E1); border-radius:10px; text-align:center; }
+  .codigo b { display:block; font-size:30px; letter-spacing:3px; font-family:ui-monospace, Consolas, monospace; margin:6px 0; }
   .c-inoperativa { background:#1F2937; color:#F9FAFB; }
   button.grave { background:var(--error); border-color:var(--error); color:#fff; }
   .punto { width:9px; height:9px; border-radius:50%; display:inline-block; }
@@ -114,6 +116,7 @@
     <div class="tabs">
       <button type="button" data-tab="pcs" class="activa">PCs</button>
       <button type="button" data-tab="usuarios">Usuarios</button>
+      <button type="button" data-tab="instalar">Instalar</button>
       <button type="button" data-tab="comunicados">Comunicados</button>
       <button type="button" data-tab="eventos">Actividad</button>
     </div>
@@ -131,6 +134,19 @@
         <div class="error" id="e-usuario"></div>
       </div>
       <div id="lista-usuarios"></div>
+    </div>
+    <div id="t-instalar" class="oculto">
+      <div class="tarjeta">
+        <h2>Nueva instalación</h2>
+        <div class="det">Genera un código para instalar Qorvexa en una PC nueva. Sirve <b>una sola vez</b> y vence en
+          <b>24 horas</b>. Después de instalar, la PC aparece como pendiente y la autorizas aquí.</div>
+        <label for="i-nota">¿Para quién o qué PC? (opcional; ej. PC de Juan)</label>
+        <input id="i-nota" maxlength="80" autocomplete="off">
+        <div class="acciones"><button class="prim" id="b-codigo" type="button">Generar código</button></div>
+        <div id="i-codigo" class="codigo oculto"></div>
+        <div class="error" id="e-instalar"></div>
+      </div>
+      <div id="lista-codigos"></div>
     </div>
     <div id="t-comunicados" class="oculto">
       <div class="tarjeta">
@@ -156,7 +172,7 @@
 const LS = window.localStorage;
 const $ = (id) => document.getElementById(id);
 const EN_LINEA_SEG = 150;
-let cfg = null, sesion = null, pendientesVistos = null, temporizador = null, tab = "pcs", nombresUsr = {};
+let cfg = null, sesion = null, pendientesVistos = null, temporizador = null, tab = "pcs", nombresUsr = {}, invPorPC = {};
 
 // ---------------------------------------------------------------- utilidades (todo texto va con textContent)
 function el(tag, props = {}, ...hijos) {
@@ -267,6 +283,8 @@ function tarjetaPC(d) {
       el("div", { text: `Código ${String(d.id).slice(0, 8).toUpperCase()} · visto ${hace(d.ultima_vez)} · desde ${fecha(d.primera_vez)}` }),
       d.estado === "pendiente" && d.gracia_hasta ? el("div", { text: `Sigue trabajando hasta ${fecha(d.gracia_hasta)} mientras la autorizas` }) : null,
       d.nota ? el("div", {}, el("b", { text: "Mensaje en la PC: " }), document.createTextNode(d.nota)) : null,
+      invPorPC[d.id] ? el("div", {}, el("b", { text: "Instalada con código: " }),
+        document.createTextNode(`${invPorPC[d.id].nota || "sin nota"} (${fecha(invPorPC[d.id].usado_en)})`)) : null,
       d.estado === "inoperativa" ? el("div", {}, el("b", { text: "Baja: " }), document.createTextNode(d.borrado_en
         ? `Qorvexa se borró de esta PC el ${fecha(d.borrado_en)} · No puede reinstalarse.`
         : "Esperando que la PC se conecte para borrarse (ya no puede abrir Qorvexa).")) : null));
@@ -308,11 +326,13 @@ function tarjetaPC(d) {
 async function cargar() {
   $("e-panel").textContent = "";
   try {
-    const [pcs, usrs, coms, lect] = await Promise.all([
+    const [pcs, usrs, coms, lect, invs] = await Promise.all([
       api("qorvexa_dispositivos?select=id,estado,motivo,gracia_hasta,pc,usuario_windows,version,actividad,alias,nota,primera_vez,ultima_vez,usuario_sesion,borrado_en&order=estado.asc,ultima_vez.desc"),
       api("qorvexa_usuarios?select=usuario,nombre,activo,creado,ultimo_acceso&order=usuario.asc").catch(() => []),
       api("qorvexa_comunicados?select=id,texto,destino,creado,expira&order=id.desc&limit=30").catch(() => []),
-      api("qorvexa_lecturas?select=comunicado,dispositivo,usuario,leido").catch(() => [])]);
+      api("qorvexa_lecturas?select=comunicado,dispositivo,usuario,leido").catch(() => []),
+      api("qorvexa_invitaciones?select=id,nota,creado,creado_por,vence,anulado,usado_en,usado_por,usado_pc&order=id.desc&limit=30").catch(() => [])]);
+    invPorPC = Object.fromEntries(invs.filter((i) => i.usado_por).reverse().map((i) => [i.usado_por, i]));
     nombresUsr = Object.fromEntries(usrs.map((u) => [u.usuario, u.nombre || u.usuario]));
     const orden = { pendiente: 0, autorizada: 1, suspendida: 2, rechazada: 3, bloqueada: 4, inoperativa: 5 };
     pcs.sort((a, b) => (orden[a.estado] ?? 9) - (orden[b.estado] ?? 9) || new Date(b.ultima_vez) - new Date(a.ultima_vez));
@@ -333,12 +353,14 @@ async function cargar() {
       nuevas.forEach((d) => new Notification("Nueva Qorvexa pide acceso", { body: `${d.pc || "PC"} · ${d.usuario_windows || ""}` }));
     pintarUsuarios(usrs, pcs);
     pintarComunicados(coms, lect, pcs);
+    pintarCodigos(invs, pcs);
     const ev = await api("qorvexa_eventos?select=dispositivo,tipo,detalle,quien,cuando&order=cuando.desc&limit=60");
     const nombres = Object.fromEntries(pcs.map((d) => [d.id, d.alias || d.pc]));
     const txt = { nueva_pc: "PC nueva pidió acceso", reinstalacion: "Reinstalación detectada", cambio_estado: "Cambio de estado",
                   inicio_sesion: "Inició sesión", login_fallido: "Contraseña incorrecta", cierre_remoto: "Sesión cerrada desde el hub",
                   usuario: "Usuario", comunicado: "Comunicado enviado", borrado: "Qorvexa se borró de la PC",
-                  instalacion_negada: "Intento de reinstalar (negado)" };
+                  instalacion_negada: "Intento de reinstalar (negado)", codigo_creado: "Código de instalación creado",
+                  codigo_usado: "Instaló con código", codigo_fallido: "Código de instalación incorrecto" };
     $("t-eventos").replaceChildren(el("h2", { text: "Actividad reciente" }), ...(ev.length ? ev.map((e) =>
       el("div", { class: "evento", text: `${fecha(e.cuando)} · ${nombres[e.dispositivo] || String(e.dispositivo || "").slice(0, 8)} · ${txt[e.tipo] || e.tipo} · ${e.detalle || ""}${e.quien ? " · " + e.quien : ""}` }))
       : [el("div", { class: "evento", text: "Sin actividad todavía." })]));
@@ -377,6 +399,25 @@ function pintarUsuarios(usrs, pcs) {
   }) : [el("div", { class: "tarjeta", text: "Todavía no hay usuarios. Crea uno para cada persona que usa Qorvexa." })]));
 }
 
+function pintarCodigos(invs, pcs) {
+  const nombres = Object.fromEntries(pcs.map((d) => [d.id, d.alias || d.pc]));
+  $("lista-codigos").replaceChildren(...(invs.length ? invs.map((i) => {
+    const vencido = new Date(i.vence) <= new Date();
+    const [clase, estado] = i.usado_en ? ["c-autorizada", "usado"] : i.anulado ? ["c-rechazada", "anulado"]
+      : vencido ? ["c-suspendida", "vencido"] : ["c-pendiente", "sin usar"];
+    const t = el("div", { class: "pc" },
+      el("div", { class: "cab" }, el("span", { class: `chip ${clase}`, text: estado }),
+        el("span", { class: "nom", text: i.nota || "Sin nota" })),
+      el("div", { class: "det", text: i.usado_en
+        ? `Usado el ${fecha(i.usado_en)} en ${nombres[i.usado_por] || i.usado_pc || "una PC"}`
+        : `Creado el ${fecha(i.creado)} · vence el ${fecha(i.vence)}` }));
+    if (!i.usado_en && !i.anulado && !vencido) t.append(el("div", { class: "acciones" }, el("button", { class: "peq", type: "button",
+      text: "Anular", onclick: () => confirm("¿Anular este código? Ya no servirá para instalar.")
+        && accion(rpc("qorvexa_admin_anular_invitacion", { p_id: i.id }), "e-instalar") })));
+    return t;
+  }) : [el("div", { class: "tarjeta", text: "Aún no has generado códigos." })]));
+}
+
 function pintarComunicados(coms, lect, pcs) {
   const sel = $("m-destino"), previo = sel.value;
   sel.replaceChildren(el("option", { value: "", text: "Todas las PCs" }),
@@ -411,6 +452,20 @@ $("b-crear-usuario").onclick = async () => {
     $("e-usuario").textContent = `Usuario ${usuario} creado. Dale su usuario y contraseña.`;
   }
 };
+$("b-codigo").onclick = async () => {
+  $("e-instalar").textContent = "";
+  try {
+    const r = await rpc("qorvexa_admin_invitacion", { p_nota: $("i-nota").value.trim() });
+    const caja = $("i-codigo");
+    caja.replaceChildren(el("div", { class: "det", text: "Código (se muestra solo ahora):" }), el("b", { text: r.codigo }),
+      el("div", { class: "det", text: "Dáselo a la persona: el instalador se lo pedirá." }),
+      el("div", { class: "acciones", style: "justify-content:center" }, el("button", { class: "peq", type: "button", text: "Copiar",
+        onclick: () => navigator.clipboard && navigator.clipboard.writeText(r.codigo) })));
+    caja.classList.remove("oculto");
+    $("i-nota").value = "";
+    await cargar();
+  } catch (e) { $("e-instalar").textContent = e.message; }
+};
 $("b-enviar").onclick = async () => {
   const texto = $("m-texto").value.trim();
   if (!texto) return ($("e-comunicado").textContent = "Escribe el mensaje.");
@@ -424,7 +479,7 @@ $("b-enviar").onclick = async () => {
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("activa", x === b));
-  for (const t of ["pcs", "usuarios", "comunicados", "eventos"]) $(`t-${t}`).classList.toggle("oculto", tab !== t);
+  for (const t of ["pcs", "usuarios", "instalar", "comunicados", "eventos"]) $(`t-${t}`).classList.toggle("oculto", tab !== t);
 });
 $("b-actualizar").onclick = cargar;
 
