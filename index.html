@@ -45,6 +45,8 @@
   .chip { font-size:12px; padding:3px 9px; border-radius:999px; font-weight:600; }
   .c-autorizada { background:var(--okf); color:var(--ok); } .c-pendiente { background:var(--avisof); color:var(--aviso); }
   .c-suspendida { background:var(--infof); color:var(--info); } .c-rechazada, .c-bloqueada { background:var(--errorf); color:var(--error); }
+  .c-inoperativa { background:#1F2937; color:#F9FAFB; }
+  button.grave { background:var(--error); border-color:var(--error); color:#fff; }
   .punto { width:9px; height:9px; border-radius:50%; display:inline-block; }
   .en-linea { background:#22C55E; } .fuera { background:var(--tenue); }
   .det { font-size:13px; color:var(--suave); margin-top:6px; line-height:1.5; }
@@ -107,7 +109,7 @@
       <div class="cifra"><b id="n-linea">0</b><span>En línea</span></div>
       <div class="cifra"><b id="n-pend">0</b><span>Por autorizar</span></div>
       <div class="cifra"><b id="n-aut">0</b><span>Autorizadas</span></div>
-      <div class="cifra"><b id="n-bloq">0</b><span>Suspendidas / bloqueadas</span></div>
+      <div class="cifra"><b id="n-bloq">0</b><span>Suspendidas / bloqueadas / de baja</span></div>
     </div>
     <div class="tabs">
       <button type="button" data-tab="pcs" class="activa">PCs</button>
@@ -264,9 +266,19 @@ function tarjetaPC(d) {
       el("div", { text: `PC ${d.pc || "?"} · usuario de Windows ${d.usuario_windows || "?"} · versión ${d.version || "?"}` }),
       el("div", { text: `Código ${String(d.id).slice(0, 8).toUpperCase()} · visto ${hace(d.ultima_vez)} · desde ${fecha(d.primera_vez)}` }),
       d.estado === "pendiente" && d.gracia_hasta ? el("div", { text: `Sigue trabajando hasta ${fecha(d.gracia_hasta)} mientras la autorizas` }) : null,
-      d.nota ? el("div", {}, el("b", { text: "Mensaje en la PC: " }), document.createTextNode(d.nota)) : null));
+      d.nota ? el("div", {}, el("b", { text: "Mensaje en la PC: " }), document.createTextNode(d.nota)) : null,
+      d.estado === "inoperativa" ? el("div", {}, el("b", { text: "Baja: " }), document.createTextNode(d.borrado_en
+        ? `Qorvexa se borró de esta PC el ${fecha(d.borrado_en)}. No puede reinstalarse.`
+        : "Esperando que la PC se conecte para borrarse (ya no puede abrir Qorvexa).")) : null));
   const acc = el("div", { class: "acciones" });
   const id = d.id;
+  if (d.estado === "inoperativa") {
+    acc.append(el("button", { class: "peq", type: "button", text: "Permitir reinstalar",
+      onclick: () => cambiar(id, { estado: "suspendida" },
+        `¿Permitir que ${nombre} vuelva a instalar Qorvexa? Al reinstalar aparecerá como pendiente y tendrás que autorizarla.`) }));
+    t.append(acc);
+    return t;
+  }
   if (d.estado !== "autorizada") acc.append(el("button", { class: "ok peq", type: "button", text: d.estado === "pendiente" ? "Autorizar" : "Reactivar",
     onclick: () => cambiar(id, { estado: "autorizada" }) }));
   if (d.estado === "pendiente") acc.append(el("button", { class: "mal peq", type: "button", text: "Rechazar",
@@ -278,6 +290,13 @@ function tarjetaPC(d) {
     onclick: () => cambiar(id, { estado: "suspendida" }, `¿Suspender ${nombre}? Qorvexa se cerrará en esa PC (al terminar lo que esté ejecutando).`) }));
   if (d.estado !== "bloqueada") acc.append(el("button", { class: "mal peq", type: "button", text: "Bloquear",
     onclick: () => cambiar(id, { estado: "bloqueada" }, `¿Bloquear ${nombre}? No podrá abrir Qorvexa.`) }));
+  acc.append(el("button", { class: "grave peq", type: "button", text: "Dejar inoperativa", onclick: () => {
+    const escrito = prompt(`DEJAR INOPERATIVA ${nombre}\n\nQorvexa se BORRARÁ de esa PC (programa y datos locales; OneDrive no se toca) `
+      + `y no podrá volver a instalarse.\n\nPara confirmar, escribe el nombre de la PC: ${d.pc}`);
+    if (escrito === null) return;
+    if (escrito.trim().toUpperCase() !== String(d.pc || "").toUpperCase()) { alert("El nombre no coincide. No se hizo nada."); return; }
+    cambiar(id, { estado: "inoperativa" });
+  } }));
   acc.append(el("button", { class: "peq", type: "button", text: "Nombre",
     onclick: () => { const v = prompt("Nombre para reconocer esta PC en el hub:", d.alias || d.pc || ""); if (v !== null) cambiar(id, { alias: v.trim() || null }); } }));
   acc.append(el("button", { class: "peq", type: "button", text: "Mensaje",
@@ -290,18 +309,18 @@ async function cargar() {
   $("e-panel").textContent = "";
   try {
     const [pcs, usrs, coms, lect] = await Promise.all([
-      api("qorvexa_dispositivos?select=id,estado,motivo,gracia_hasta,pc,usuario_windows,version,actividad,alias,nota,primera_vez,ultima_vez,usuario_sesion&order=estado.asc,ultima_vez.desc"),
+      api("qorvexa_dispositivos?select=id,estado,motivo,gracia_hasta,pc,usuario_windows,version,actividad,alias,nota,primera_vez,ultima_vez,usuario_sesion,borrado_en&order=estado.asc,ultima_vez.desc"),
       api("qorvexa_usuarios?select=usuario,nombre,activo,creado,ultimo_acceso&order=usuario.asc").catch(() => []),
       api("qorvexa_comunicados?select=id,texto,destino,creado,expira&order=id.desc&limit=30").catch(() => []),
       api("qorvexa_lecturas?select=comunicado,dispositivo,usuario,leido").catch(() => [])]);
     nombresUsr = Object.fromEntries(usrs.map((u) => [u.usuario, u.nombre || u.usuario]));
-    const orden = { pendiente: 0, autorizada: 1, suspendida: 2, rechazada: 3, bloqueada: 4 };
+    const orden = { pendiente: 0, autorizada: 1, suspendida: 2, rechazada: 3, bloqueada: 4, inoperativa: 5 };
     pcs.sort((a, b) => (orden[a.estado] ?? 9) - (orden[b.estado] ?? 9) || new Date(b.ultima_vez) - new Date(a.ultima_vez));
     const enLinea = pcs.filter((d) => (Date.now() - new Date(d.ultima_vez).getTime()) / 1000 < EN_LINEA_SEG).length;
     const pend = pcs.filter((d) => d.estado === "pendiente");
     $("n-linea").textContent = enLinea; $("n-pend").textContent = pend.length;
     $("n-aut").textContent = pcs.filter((d) => d.estado === "autorizada").length;
-    $("n-bloq").textContent = pcs.filter((d) => ["suspendida", "rechazada", "bloqueada"].includes(d.estado)).length;
+    $("n-bloq").textContent = pcs.filter((d) => ["suspendida", "rechazada", "bloqueada", "inoperativa"].includes(d.estado)).length;
     const lista = $("t-pcs"); lista.replaceChildren(...(pcs.length ? pcs.map(tarjetaPC) : [el("div", { class: "tarjeta", text: "Aún no se ha conectado ninguna Qorvexa." })]));
     // aviso de PC nueva
     const ids = new Set(pend.map((d) => d.id));
@@ -318,7 +337,8 @@ async function cargar() {
     const nombres = Object.fromEntries(pcs.map((d) => [d.id, d.alias || d.pc]));
     const txt = { nueva_pc: "PC nueva pidió acceso", reinstalacion: "Reinstalación detectada", cambio_estado: "Cambio de estado",
                   inicio_sesion: "Inició sesión", login_fallido: "Contraseña incorrecta", cierre_remoto: "Sesión cerrada desde el hub",
-                  usuario: "Usuario", comunicado: "Comunicado enviado" };
+                  usuario: "Usuario", comunicado: "Comunicado enviado", borrado: "Qorvexa se borró de la PC",
+                  instalacion_negada: "Intento de reinstalar (negado)" };
     $("t-eventos").replaceChildren(el("h2", { text: "Actividad reciente" }), ...(ev.length ? ev.map((e) =>
       el("div", { class: "evento", text: `${fecha(e.cuando)} · ${nombres[e.dispositivo] || String(e.dispositivo || "").slice(0, 8)} · ${txt[e.tipo] || e.tipo} · ${e.detalle || ""}${e.quien ? " · " + e.quien : ""}` }))
       : [el("div", { class: "evento", text: "Sin actividad todavía." })]));
