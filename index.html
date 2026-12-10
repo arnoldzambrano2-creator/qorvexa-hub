@@ -24,7 +24,7 @@
   .tarjeta { background:var(--tarjeta); border:1px solid var(--linea); border-radius:12px; padding:14px; margin-bottom:12px; }
   .tarjeta h2 { margin:0 0 8px; font-size:15px; }
   label { display:block; font-size:13px; color:var(--suave); margin:10px 0 4px; }
-  input, textarea { width:100%; padding:11px 12px; border:1px solid var(--linea); border-radius:9px; font-size:16px;
+  input, textarea, select { width:100%; padding:11px 12px; border:1px solid var(--linea); border-radius:9px; font-size:16px;
                     font-family:inherit; background:#fff; color:var(--texto); }
   textarea { min-height:64px; }
   button { font-family:inherit; font-size:15px; border-radius:9px; padding:10px 14px; border:1px solid var(--linea);
@@ -55,7 +55,8 @@
   .evento { font-size:12.5px; color:var(--suave); padding:6px 0; border-bottom:1px solid var(--fondo); }
   .oculto { display:none !important; }
   .tabs { display:flex; gap:6px; margin-bottom:12px; }
-  .tabs button { flex:1; }
+  .tabs button { flex:1; padding:9px 4px; font-size:13.5px; }
+  .fila-usr { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
   .tabs button.activa { background:var(--navy); color:#fff; border-color:var(--navy); }
   @media (max-width:520px) { .resumen { grid-template-columns:repeat(2, 1fr); } }
 </style>
@@ -109,10 +110,40 @@
       <div class="cifra"><b id="n-bloq">0</b><span>Suspendidas / bloqueadas</span></div>
     </div>
     <div class="tabs">
-      <button type="button" data-tab="pcs" class="activa">Dispositivos</button>
+      <button type="button" data-tab="pcs" class="activa">PCs</button>
+      <button type="button" data-tab="usuarios">Usuarios</button>
+      <button type="button" data-tab="comunicados">Comunicados</button>
       <button type="button" data-tab="eventos">Actividad</button>
     </div>
     <div id="t-pcs"></div>
+    <div id="t-usuarios" class="oculto">
+      <div class="tarjeta">
+        <h2>Nuevo usuario</h2>
+        <label for="u-usuario">Usuario (minúsculas, sin espacios; ej. maria.lopez)</label>
+        <input id="u-usuario" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <label for="u-nombre">Nombre para mostrar</label>
+        <input id="u-nombre" autocomplete="off">
+        <label for="u-clave">Contraseña inicial (mínimo 8)</label>
+        <input id="u-clave" type="password" autocomplete="new-password">
+        <div class="acciones"><button class="prim" id="b-crear-usuario" type="button">Crear usuario</button></div>
+        <div class="error" id="e-usuario"></div>
+      </div>
+      <div id="lista-usuarios"></div>
+    </div>
+    <div id="t-comunicados" class="oculto">
+      <div class="tarjeta">
+        <h2>Enviar comunicado</h2>
+        <label for="m-texto">Mensaje</label>
+        <textarea id="m-texto" maxlength="2000"></textarea>
+        <label for="m-destino">Para</label>
+        <select id="m-destino"></select>
+        <label for="m-dias">Vigente por (días; 0 = sin límite)</label>
+        <input id="m-dias" type="number" min="0" max="365" value="7" inputmode="numeric">
+        <div class="acciones"><button class="prim" id="b-enviar" type="button">Enviar</button></div>
+        <div class="error" id="e-comunicado"></div>
+      </div>
+      <div id="lista-comunicados"></div>
+    </div>
     <div id="t-eventos" class="tarjeta oculto"></div>
     <div class="error" id="e-panel"></div>
   </section>
@@ -123,7 +154,7 @@
 const LS = window.localStorage;
 const $ = (id) => document.getElementById(id);
 const EN_LINEA_SEG = 150;
-let cfg = null, sesion = null, pendientesVistos = null, temporizador = null, tab = "pcs";
+let cfg = null, sesion = null, pendientesVistos = null, temporizador = null, tab = "pcs", nombresUsr = {};
 
 // ---------------------------------------------------------------- utilidades (todo texto va con textContent)
 function el(tag, props = {}, ...hijos) {
@@ -203,6 +234,14 @@ async function api(ruta, opciones = {}) {
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).message || `Error ${r.status}`);
   return r.status === 204 ? null : r.json();
 }
+async function rpc(funcion, datos) {
+  return api(`rpc/${funcion}`, { method: "POST", body: JSON.stringify(datos) });
+}
+async function accion(promesa, error = "e-panel") {
+  $(error).textContent = "";
+  try { await promesa; await cargar(); return true; }
+  catch (e) { $(error).textContent = e.message; return false; }
+}
 async function cambiar(id, cambios, confirmar) {
   if (confirmar && !confirm(confirmar)) return;
   try { const filas = await api(`qorvexa_dispositivos?id=eq.${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(cambios) });
@@ -221,7 +260,8 @@ function tarjetaPC(d) {
       el("span", { class: `chip c-${d.estado}`, text: d.estado + (d.motivo && d.estado === "pendiente" ? ` · ${d.motivo}` : "") })),
     el("div", { class: "det" },
       el("div", {}, el("b", { text: "Ahora: " }), document.createTextNode(enLinea ? (d.actividad || "—") : "— (fuera de línea)")),
-      el("div", { text: `PC ${d.pc || "?"} · usuario ${d.usuario_windows || "?"} · versión ${d.version || "?"}` }),
+      el("div", {}, el("b", { text: "Sesión: " }), document.createTextNode(d.usuario_sesion ? (nombresUsr[d.usuario_sesion] || d.usuario_sesion) : "— (nadie)")),
+      el("div", { text: `PC ${d.pc || "?"} · usuario de Windows ${d.usuario_windows || "?"} · versión ${d.version || "?"}` }),
       el("div", { text: `Código ${String(d.id).slice(0, 8).toUpperCase()} · visto ${hace(d.ultima_vez)} · desde ${fecha(d.primera_vez)}` }),
       d.estado === "pendiente" && d.gracia_hasta ? el("div", { text: `Sigue trabajando hasta ${fecha(d.gracia_hasta)} mientras la autorizas` }) : null,
       d.nota ? el("div", {}, el("b", { text: "Mensaje en la PC: " }), document.createTextNode(d.nota)) : null));
@@ -231,6 +271,9 @@ function tarjetaPC(d) {
     onclick: () => cambiar(id, { estado: "autorizada" }) }));
   if (d.estado === "pendiente") acc.append(el("button", { class: "mal peq", type: "button", text: "Rechazar",
     onclick: () => cambiar(id, { estado: "rechazada" }, `¿Rechazar el acceso de ${nombre}?`) }));
+  if (d.usuario_sesion) acc.append(el("button", { class: "peq", type: "button", text: "Cerrar sesión",
+    onclick: () => confirm(`¿Cerrar la sesión de ${nombresUsr[d.usuario_sesion] || d.usuario_sesion} en ${nombre}? Qorvexa se cerrará en esa PC (al terminar lo que esté ejecutando).`)
+      && accion(rpc("qorvexa_admin_cerrar_sesion", { p_dispositivo: id })) }));
   if (d.estado === "autorizada") acc.append(el("button", { class: "peq", type: "button", text: "Suspender",
     onclick: () => cambiar(id, { estado: "suspendida" }, `¿Suspender ${nombre}? Qorvexa se cerrará en esa PC (al terminar lo que esté ejecutando).`) }));
   if (d.estado !== "bloqueada") acc.append(el("button", { class: "mal peq", type: "button", text: "Bloquear",
@@ -246,7 +289,12 @@ function tarjetaPC(d) {
 async function cargar() {
   $("e-panel").textContent = "";
   try {
-    const pcs = await api("qorvexa_dispositivos?select=id,estado,motivo,gracia_hasta,pc,usuario_windows,version,actividad,alias,nota,primera_vez,ultima_vez&order=estado.asc,ultima_vez.desc");
+    const [pcs, usrs, coms, lect] = await Promise.all([
+      api("qorvexa_dispositivos?select=id,estado,motivo,gracia_hasta,pc,usuario_windows,version,actividad,alias,nota,primera_vez,ultima_vez,usuario_sesion&order=estado.asc,ultima_vez.desc"),
+      api("qorvexa_usuarios?select=usuario,nombre,activo,creado,ultimo_acceso&order=usuario.asc").catch(() => []),
+      api("qorvexa_comunicados?select=id,texto,destino,creado,expira&order=id.desc&limit=30").catch(() => []),
+      api("qorvexa_lecturas?select=comunicado,dispositivo,usuario,leido").catch(() => [])]);
+    nombresUsr = Object.fromEntries(usrs.map((u) => [u.usuario, u.nombre || u.usuario]));
     const orden = { pendiente: 0, autorizada: 1, suspendida: 2, rechazada: 3, bloqueada: 4 };
     pcs.sort((a, b) => (orden[a.estado] ?? 9) - (orden[b.estado] ?? 9) || new Date(b.ultima_vez) - new Date(a.ultima_vez));
     const enLinea = pcs.filter((d) => (Date.now() - new Date(d.ultima_vez).getTime()) / 1000 < EN_LINEA_SEG).length;
@@ -264,9 +312,13 @@ async function cargar() {
     document.title = (pend.length ? `(${pend.length}) ` : "") + "Hub de control · Qorvexa Siniestros";
     if (nuevas.length && "Notification" in window && Notification.permission === "granted")
       nuevas.forEach((d) => new Notification("Nueva Qorvexa pide acceso", { body: `${d.pc || "PC"} · ${d.usuario_windows || ""}` }));
-    const ev = await api("qorvexa_eventos?select=dispositivo,tipo,detalle,quien,cuando&order=cuando.desc&limit=40");
+    pintarUsuarios(usrs, pcs);
+    pintarComunicados(coms, lect, pcs);
+    const ev = await api("qorvexa_eventos?select=dispositivo,tipo,detalle,quien,cuando&order=cuando.desc&limit=60");
     const nombres = Object.fromEntries(pcs.map((d) => [d.id, d.alias || d.pc]));
-    const txt = { nueva_pc: "PC nueva pidió acceso", reinstalacion: "Reinstalación detectada", cambio_estado: "Cambio de estado" };
+    const txt = { nueva_pc: "PC nueva pidió acceso", reinstalacion: "Reinstalación detectada", cambio_estado: "Cambio de estado",
+                  inicio_sesion: "Inició sesión", login_fallido: "Contraseña incorrecta", cierre_remoto: "Sesión cerrada desde el hub",
+                  usuario: "Usuario", comunicado: "Comunicado enviado" };
     $("t-eventos").replaceChildren(el("h2", { text: "Actividad reciente" }), ...(ev.length ? ev.map((e) =>
       el("div", { class: "evento", text: `${fecha(e.cuando)} · ${nombres[e.dispositivo] || String(e.dispositivo || "").slice(0, 8)} · ${txt[e.tipo] || e.tipo} · ${e.detalle || ""}${e.quien ? " · " + e.quien : ""}` }))
       : [el("div", { class: "evento", text: "Sin actividad todavía." })]));
@@ -274,10 +326,85 @@ async function cargar() {
   } catch (e) { $("e-panel").textContent = e.message; }
 }
 
+function pintarUsuarios(usrs, pcs) {
+  const enPc = {};
+  pcs.forEach((d) => { if (d.usuario_sesion) (enPc[d.usuario_sesion] = enPc[d.usuario_sesion] || []).push(d.alias || d.pc); });
+  $("lista-usuarios").replaceChildren(...(usrs.length ? usrs.map((u) => {
+    const acc = el("div", { class: "acciones" },
+      el("button", { class: "peq", type: "button", text: "Cambiar contraseña", onclick: () => {
+        const c = prompt(`Nueva contraseña para ${u.usuario} (mínimo 8). Se cerrarán sus sesiones abiertas:`);
+        if (c) accion(rpc("qorvexa_admin_guardar_usuario", { p_usuario: u.usuario, p_nombre: null, p_clave: c, p_activo: null }));
+      } }),
+      el("button", { class: "peq", type: "button", text: "Nombre", onclick: () => {
+        const n = prompt("Nombre para mostrar:", u.nombre || "");
+        if (n !== null) accion(rpc("qorvexa_admin_guardar_usuario", { p_usuario: u.usuario, p_nombre: n, p_clave: null, p_activo: null }));
+      } }),
+      u.activo
+        ? el("button", { class: "mal peq", type: "button", text: "Desactivar", onclick: () =>
+            confirm(`¿Desactivar a ${u.usuario}? No podrá entrar y se cerrarán sus sesiones.`)
+            && accion(rpc("qorvexa_admin_guardar_usuario", { p_usuario: u.usuario, p_nombre: null, p_clave: null, p_activo: false })) })
+        : el("button", { class: "ok peq", type: "button", text: "Activar", onclick: () =>
+            accion(rpc("qorvexa_admin_guardar_usuario", { p_usuario: u.usuario, p_nombre: null, p_clave: null, p_activo: true })) }));
+    return el("div", { class: "pc" },
+      el("div", { class: "cab" },
+        el("span", { class: `punto ${enPc[u.usuario] ? "en-linea" : "fuera"}` }),
+        el("span", { class: "nom", text: u.nombre || u.usuario }),
+        el("span", { class: `chip ${u.activo ? "c-autorizada" : "c-bloqueada"}`, text: u.activo ? "activo" : "desactivado" })),
+      el("div", { class: "det" },
+        el("div", { text: `Usuario: ${u.usuario} · último acceso ${hace(u.ultimo_acceso)}` }),
+        el("div", { text: enPc[u.usuario] ? `En sesión en: ${enPc[u.usuario].join(", ")}` : "Sin sesión abierta" })),
+      acc);
+  }) : [el("div", { class: "tarjeta", text: "Todavía no hay usuarios. Crea uno para cada persona que usa Qorvexa." })]));
+}
+
+function pintarComunicados(coms, lect, pcs) {
+  const sel = $("m-destino"), previo = sel.value;
+  sel.replaceChildren(el("option", { value: "", text: "Todas las PCs" }),
+    ...pcs.filter((d) => d.estado === "autorizada" || d.estado === "pendiente").map((d) => el("option", { value: d.id, text: d.alias || d.pc })));
+  sel.value = previo;
+  const nombres = Object.fromEntries(pcs.map((d) => [d.id, d.alias || d.pc]));
+  $("lista-comunicados").replaceChildren(...(coms.length ? coms.map((c) => {
+    const leidos = lect.filter((l) => l.comunicado === c.id);
+    const vigente = !c.expira || new Date(c.expira) > new Date();
+    const t = el("div", { class: "pc" },
+      el("div", { class: "cab" },
+        el("span", { class: `chip ${vigente ? "c-autorizada" : "c-suspendida"}`, text: vigente ? "vigente" : "retirado" }),
+        el("span", { class: "det", text: `${fecha(c.creado)} · para ${c.destino ? (nombres[c.destino] || "una PC") : "todas"}` })),
+      el("div", { class: "det", style: "white-space:pre-wrap;color:var(--texto)", text: c.texto }),
+      el("div", { class: "det", text: leidos.length
+        ? `Leído en ${leidos.length}: ` + leidos.map((l) => `${nombres[l.dispositivo] || "PC"}${l.usuario ? " (" + (nombresUsr[l.usuario] || l.usuario) + ")" : ""}`).join(", ")
+        : "Nadie lo ha leído todavía" }));
+    if (vigente) t.append(el("div", { class: "acciones" }, el("button", { class: "peq", type: "button", text: "Retirar",
+      onclick: () => confirm("¿Retirar este comunicado? Las PCs que no lo vieron ya no lo verán.")
+        && accion(rpc("qorvexa_admin_retirar_comunicado", { p_id: c.id })) })));
+    return t;
+  }) : [el("div", { class: "tarjeta", text: "No has enviado comunicados." })]));
+}
+
+$("b-crear-usuario").onclick = async () => {
+  const usuario = $("u-usuario").value.trim().toLowerCase(), clave = $("u-clave").value;
+  if (!/^[a-z0-9._-]{3,30}$/.test(usuario)) return ($("e-usuario").textContent = "Usuario: 3 a 30 letras minúsculas, números, punto o guion.");
+  if (clave.length < 8) return ($("e-usuario").textContent = "La contraseña debe tener al menos 8 caracteres.");
+  if (nombresUsr[usuario]) return ($("e-usuario").textContent = "Ese usuario ya existe.");
+  if (await accion(rpc("qorvexa_admin_guardar_usuario", { p_usuario: usuario, p_nombre: $("u-nombre").value.trim(), p_clave: clave, p_activo: true }), "e-usuario")) {
+    $("u-usuario").value = ""; $("u-nombre").value = ""; $("u-clave").value = "";
+    $("e-usuario").textContent = `Usuario ${usuario} creado. Dale su usuario y contraseña.`;
+  }
+};
+$("b-enviar").onclick = async () => {
+  const texto = $("m-texto").value.trim();
+  if (!texto) return ($("e-comunicado").textContent = "Escribe el mensaje.");
+  const destino = $("m-destino").value;
+  if (!confirm(`¿Enviar el comunicado a ${destino ? $("m-destino").selectedOptions[0].textContent : "todas las PCs"}?`)) return;
+  if (await accion(rpc("qorvexa_admin_comunicado", { p_texto: texto, p_destino: destino, p_dias: parseInt($("m-dias").value || "0", 10) }), "e-comunicado")) {
+    $("m-texto").value = ""; $("e-comunicado").textContent = "Enviado. Aparecerá en las PCs en menos de un minuto.";
+  }
+};
+
 document.querySelectorAll(".tabs button").forEach((b) => b.onclick = () => {
   tab = b.dataset.tab;
   document.querySelectorAll(".tabs button").forEach((x) => x.classList.toggle("activa", x === b));
-  $("t-pcs").classList.toggle("oculto", tab !== "pcs"); $("t-eventos").classList.toggle("oculto", tab !== "eventos");
+  for (const t of ["pcs", "usuarios", "comunicados", "eventos"]) $(`t-${t}`).classList.toggle("oculto", tab !== t);
 });
 $("b-actualizar").onclick = cargar;
 
